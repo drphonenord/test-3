@@ -1,0 +1,992 @@
+// generate-files.js — Génére tout le site DR Phone (FR)
+// Usage: node generate-files.js
+// ⚠️ ECRASE les fichiers existants de même nom.
+
+const fs = require("fs");
+const path = require("path");
+
+const files = {
+  // ====================== CONFIG PROJET ======================
+  "package.json": `{
+  "name": "drphone-backoffice",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.15.0",
+    "bcryptjs": "^2.4.3",
+    "next": "14.2.3",
+    "next-auth": "^5.0.0-beta.20",
+    "react": "18.2.0",
+    "react-dom": "18.2.0"
+  },
+  "devDependencies": {
+    "autoprefixer": "^10.4.15",
+    "postcss": "^8.4.28",
+    "prisma": "^5.15.0",
+    "tailwindcss": "^3.4.1",
+    "typescript": "^5.3.3"
+  }
+}
+`,
+
+  "tsconfig.json": `{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "lib": ["ES2020", "DOM"],
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "jsx": "preserve",
+    "baseUrl": ".",
+    "paths": { "@/*": ["*"] }
+  },
+  "include": ["app", "lib", "prisma", "next-env.d.ts"]
+}
+`,
+
+  "postcss.config.js": `module.exports = {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+}
+`,
+
+  "tailwind.config.js": `/** @type {import('tailwindcss').Config} */
+module.exports = {
+  content: [
+    "./app/**/*.{js,ts,jsx,tsx}",
+    "./lib/**/*.{js,ts,jsx,tsx}"
+  ],
+  theme: { extend: {} },
+  plugins: [],
+}
+`,
+
+  // ====================== LIB PRISMA ======================
+  "lib/db.ts": `import { PrismaClient } from "@prisma/client"
+
+const globalForPrisma = global as unknown as { prisma: PrismaClient }
+
+export const prisma =
+  globalForPrisma.prisma ??
+  new PrismaClient({ log: ["warn", "error"] })
+
+if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma
+`,
+
+  "next-auth.d.ts": `import NextAuth from "next-auth"
+declare module "next-auth" {
+  interface Session {
+    user: {
+      id: string
+      name?: string | null
+      email?: string | null
+      role?: string | null
+      image?: string | null
+    }
+  }
+}
+`,
+
+  // ====================== AUTH ======================
+  "app/api/auth/[...nextauth]/route.ts": `import NextAuth from "next-auth"
+import Credentials from "next-auth/providers/credentials"
+import { prisma } from "@/lib/db"
+import bcrypt from "bcryptjs"
+
+const handler = NextAuth({
+  providers: [
+    Credentials({
+      name: "Connexion",
+      credentials: {
+        email: { label: "Email", type: "text" },
+        password: { label: "Mot de passe", type: "password" }
+      },
+      async authorize(creds) {
+        if (!creds?.email || !creds?.password) return null
+        const user = await prisma.user.findUnique({ where: { email: 
+creds.email } })
+        if (!user) return null
+        const ok = await bcrypt.compare(creds.password, user.password)
+        if (!ok) return null
+        return { id: user.id, name: user.name, email: user.email, role: 
+user.role }
+      }
+    })
+  ],
+  pages: { signIn: "/login" },
+  callbacks: {
+    async session({ session, token }) {
+      if (session.user) {
+        // @ts-ignore
+        session.user.id = token.sub
+        // @ts-ignore
+        session.user.role = (token as any).role
+      }
+      return session
+    },
+    async jwt({ token }) {
+      if (token.email) {
+        const u = await prisma.user.findUnique({ where: { email: 
+token.email as string } })
+        if (u) (token as any).role = u.role
+      }
+      return token
+    }
+  }
+})
+
+export { handler as GET, handler as POST }
+`,
+
+  "middleware.ts": `import { NextResponse } from "next/server"
+import { getToken } from "next-auth/jwt"
+
+export async function middleware(req: any) {
+  const { pathname } = req.nextUrl
+  if (pathname.startsWith("/admin") || pathname.startsWith("/tech")) {
+    const token = await getToken({ req })
+    if (!token) return NextResponse.redirect(new URL("/login", req.url))
+    if (pathname.startsWith("/admin") && (token as any).role !== "admin") 
+{
+      return NextResponse.redirect(new URL("/403", req.url))
+    }
+  }
+  return NextResponse.next()
+}
+
+export const config = { matcher: ["/admin/:path*", "/tech/:path*"] }
+`,
+
+  // ====================== LAYOUT / STYLES / PAGES GLOBALES 
+======================
+  "app/globals.css": `@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body { @apply bg-white text-gray-900; }
+a { @apply text-blue-600; }
+.container { @apply max-w-6xl mx-auto px-4; }
+.card { @apply border rounded-lg p-4 bg-white; }
+.btn { @apply inline-flex items-center justify-center px-4 py-2 rounded 
+bg-black text-white hover:opacity-90; }
+.btn-secondary { @apply inline-flex items-center justify-center px-4 py-2 
+rounded border hover:bg-gray-50; }
+.input { @apply border rounded px-3 py-2 w-full; }
+.label { @apply text-sm text-gray-600; }
+.h1 { @apply text-2xl font-bold; }
+.h2 { @apply text-lg font-semibold; }
+.badge { @apply text-xs uppercase px-2 py-1 rounded bg-gray-100; }
+`,
+
+  "app/layout.tsx": `import "./globals.css"
+import Link from "next/link"
+import { SessionProvider } from "next-auth/react"
+
+export default function RootLayout({ children }: { children: 
+React.ReactNode }) {
+  return (
+    <html lang="fr">
+      <body>
+        <SessionProvider>
+          <header className="border-b">
+            <nav className="container py-3 flex gap-4">
+              <Link href="/">Accueil</Link>
+              <Link href="/clients">Clients</Link>
+              <Link href="/tickets">Tickets</Link>
+              <Link href="/tech">Technicien</Link>
+              <Link href="/admin">Admin</Link>
+              <Link className="ml-auto" href="/login">Connexion</Link>
+            </nav>
+          </header>
+          <main className="container py-6">{children}</main>
+        </SessionProvider>
+      </body>
+    </html>
+  )
+}
+`,
+
+  "app/page.tsx": `import Link from "next/link"
+
+export default function Home() {
+  return (
+    <div className="grid gap-6 max-w-3xl">
+      <h1 className="h1">DR Phone — Accueil</h1>
+      <div className="grid sm:grid-cols-2 gap-6">
+        <Link href="/client" className="card hover:shadow">
+          <h2 className="h2">Espace Client</h2>
+          <p className="text-sm text-gray-600">Suivre l’état d’un 
+ticket</p>
+        </Link>
+        <Link href="/tech" className="card hover:shadow">
+          <h2 className="h2">Espace Technicien</h2>
+          <p className="text-sm text-gray-600">Tickets qui me sont 
+assignés</p>
+        </Link>
+      </div>
+    </div>
+  )
+}
+`,
+
+  "app/403/page.tsx": `export default function Page403(){
+  return <div className="card"><h1 className="h1">Accès refusé</h1><p 
+className="text-sm text-gray-600">Tu n’as pas les droits 
+suffisants.</p></div>
+}
+`,
+
+  "app/login/page.tsx": `"use client"
+import { signIn } from "next-auth/react"
+import { useState } from "react"
+
+export default function Login(){
+  const [email,setEmail]=useState("admin@drphone.local")
+  const [password,setPassword]=useState("Admin!234")
+  return (
+    <div className="max-w-sm grid gap-3">
+      <h1 className="h1">Connexion</h1>
+      <input className="input" value={email} 
+onChange={e=>setEmail(e.target.value)} placeholder="Email" />
+      <input className="input" value={password} 
+onChange={e=>setPassword(e.target.value)} type="password" placeholder="Mot 
+de passe" />
+      <button className="btn w-fit" onClick={()=>signIn("credentials",{ 
+email, password, callbackUrl:"/" })}>Se connecter</button>
+    </div>
+  )
+}
+`,
+
+  // ====================== CLIENT "SUIVI" PUBLIC SIMPLE 
+======================
+  "app/client/page.tsx": `import { prisma } from "@/lib/db"
+import { revalidatePath } from "next/cache"
+
+async function rechercher(formData: FormData) {
+  "use server"
+  const ticketId = (formData.get("ticketId") as string || "").trim()
+  const phone = (formData.get("phone") as string || "").trim()
+  const imei = (formData.get("imei") as string || "").trim()
+
+  let ticket = null
+  if (ticketId) {
+    ticket = await prisma.ticket.findUnique({
+      where: { id: ticketId },
+      include: { device: { include: { customer: true } } }
+    })
+  } else if (phone && imei) {
+    ticket = await prisma.ticket.findFirst({
+      where: { device: { imei }, device: { customer: { phone } } },
+      include: { device: { include: { customer: true } } },
+      orderBy: { createdAt: "desc" }
+    })
+  }
+  ;(global as any).__clientTicket = ticket
+  revalidatePath("/client")
+}
+
+export default async function ClientPage(){
+  const t = (global as any).__clientTicket ?? null
+  return (
+    <div className="grid gap-4 max-w-2xl">
+      <h1 className="h1">Suivre mon ticket</h1>
+      <form action={rechercher} className="card grid gap-3">
+        <div className="label">Option 1 : ID Ticket • Option 2 : Téléphone 
++ IMEI</div>
+        <input name="ticketId" placeholder="ID ticket" className="input" 
+/>
+        <div className="grid sm:grid-cols-2 gap-3">
+          <input name="phone" placeholder="Téléphone" className="input" />
+          <input name="imei" placeholder="IMEI" className="input" />
+        </div>
+        <button className="btn w-fit">Rechercher</button>
+      </form>
+
+      {t ? (
+        <div className="card">
+          <div className="text-sm text-gray-500">Ticket</div>
+          <div className="font-mono text-xs">{t.id}</div>
+          <div className="mt-2 font-semibold">{t.device.brand} 
+{t.device.model} — <span className="uppercase">{t.status}</span></div>
+          <div className="text-sm text-gray-600">Client : 
+{t.device.customer.name} — {t.device.customer.phone}</div>
+          {t.description && <p className="mt-2">{t.description}</p>}
+        </div>
+      ) : <p className="text-sm text-gray-500">Aucun résultat pour 
+l’instant.</p>}
+    </div>
+  )
+}
+`,
+
+  // ====================== CLIENTS CRUD ======================
+  "app/clients/page.tsx": `import { prisma } from "@/lib/db"
+import Link from "next/link"
+
+export default async function ClientsPage() {
+  const q = "" // on peut améliorer avec searchParams plus tard
+  const clients = await prisma.customer.findMany({
+    where: q ? { OR: [
+      { name: { contains: q, mode: "insensitive" } },
+      { phone: { contains: q } },
+      { email: { contains: q ?? "" } }
+    ] } : undefined,
+    orderBy: { createdAt: "desc" }
+  })
+  return (
+    <div className="grid gap-4">
+      <div className="flex items-center justify-between">
+        <h1 className="h1">Clients</h1>
+        <Link href="/clients/new" className="btn">+ Nouveau client</Link>
+      </div>
+      <ul className="grid gap-2">
+        {clients.map(c=>(
+          <li key={c.id} className="card flex items-center 
+justify-between">
+            <div>
+              <div className="font-semibold">{c.name}</div>
+              <div className="text-sm text-gray-600">{c.phone} · {c.email 
+?? "—"}</div>
+            </div>
+            <Link className="btn-secondary" 
+href={"/clients/"+c.id}>Ouvrir</Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+`,
+
+  "app/clients/new/page.tsx": `import { prisma } from "@/lib/db"
+import { revalidatePath } from "next/cache"
+
+async function creerClient(formData: FormData) {
+  "use server"
+  await prisma.customer.create({
+    data: {
+      name: String(formData.get("name")||"").trim(),
+      phone: String(formData.get("phone")||"").trim(),
+      email: String(formData.get("email")||"").trim() || null,
+      address: String(formData.get("address")||"").trim() || null,
+    }
+  })
+  revalidatePath("/clients")
+}
+
+export default function NewClientPage() {
+  return (
+    <form action={creerClient} className="max-w-md grid gap-3">
+      <h1 className="h1">Nouveau client</h1>
+      <input name="name" placeholder="Nom" className="input" required />
+      <input name="phone" placeholder="Téléphone" className="input" 
+required />
+      <input name="email" placeholder="Email" className="input" />
+      <input name="address" placeholder="Adresse" className="input" />
+      <button className="btn w-fit">Créer</button>
+    </form>
+  )
+}
+`,
+
+  "app/clients/[id]/page.tsx": `import { prisma } from "@/lib/db"
+import Link from "next/link"
+
+export default async function ClientDetail({ params }: { params: { id: 
+string } }) {
+  const c = await prisma.customer.findUnique({
+    where: { id: params.id },
+    include: { devices: true }
+  })
+  if (!c) return <div className="card">Client introuvable.</div>
+  return (
+    <div className="grid gap-4">
+      <div className="flex items-center justify-between">
+        <h1 className="h1">{c.name}</h1>
+        <Link className="btn" href={"/devices/new?customer="+c.id}>+ 
+Nouvel appareil</Link>
+      </div>
+      <div className="card">
+        <div className="text-sm text-gray-600">{c.phone} · {c.email ?? 
+"—"}</div>
+        <div className="text-sm text-gray-600">{c.address ?? ""}</div>
+      </div>
+      <div>
+        <h2 className="h2 mb-2">Appareils</h2>
+        <ul className="grid gap-2">
+          {c.devices.map(d=>(
+            <li key={d.id} className="card flex items-center 
+justify-between">
+              <div>{d.brand} {d.model} — IMEI {d.imei ?? "—"}</div>
+              <Link className="btn-secondary" 
+href={"/tickets/new?device="+d.id}>Ouvrir un ticket</Link>
+            </li>
+          ))}
+          {c.devices.length===0 && <div className="text-sm 
+text-gray-500">Aucun appareil enregistré.</div>}
+        </ul>
+      </div>
+    </div>
+  )
+}
+`,
+
+  // ====================== DEVICES ======================
+  "app/devices/new/page.tsx": `import { prisma } from "@/lib/db"
+import { revalidatePath } from "next/cache"
+
+async function creerDevice(formData: FormData) {
+  "use server"
+  const customerId = String(formData.get("customerId")||"").trim()
+  await prisma.device.create({
+    data: {
+      customerId,
+      brand: String(formData.get("brand")||"").trim(),
+      model: String(formData.get("model")||"").trim(),
+      imei: String(formData.get("imei")||"").trim() || null,
+      color: String(formData.get("color")||"").trim() || null,
+      initialState: String(formData.get("state")||"").trim() || null,
+    }
+  })
+  revalidatePath("/clients/"+customerId)
+}
+
+export default async function NewDevicePage({ searchParams }: { 
+searchParams: { customer?: string } }) {
+  const clients = await prisma.customer.findMany({ orderBy: { name: "asc" 
+} })
+  return (
+    <form action={creerDevice} className="max-w-md grid gap-3">
+      <h1 className="h1">Nouvel appareil</h1>
+      <label className="label">Client</label>
+      <select name="customerId" className="input" 
+defaultValue={searchParams.customer}>
+        {clients.map(c => <option key={c.id} value={c.id}>{c.name} · 
+{c.phone}</option>)}
+      </select>
+      <div className="grid sm:grid-cols-2 gap-3">
+        <input name="brand" placeholder="Marque" className="input" 
+required />
+        <input name="model" placeholder="Modèle" className="input" 
+required />
+      </div>
+      <div className="grid sm:grid-cols-2 gap-3">
+        <input name="imei" placeholder="IMEI (optionnel)" 
+className="input" />
+        <input name="color" placeholder="Couleur" className="input" />
+      </div>
+      <input name="state" placeholder="État initial / remarque" 
+className="input" />
+      <button className="btn w-fit">Créer</button>
+    </form>
+  )
+}
+`,
+
+  // ====================== TICKETS (Liste + New + Détail) 
+======================
+  "app/tickets/page.tsx": `import { prisma } from "@/lib/db"
+import Link from "next/link"
+
+const STATUS_STEPS: Record<string, number> = {
+  checkin: 1, diagnostic: 2, devis_envoye: 3, attente_validation: 3,
+  en_cours: 4, qa: 5, pret: 6, livre: 7, archive: 7,
+}
+function Progress({ status }: { status: string }) {
+  const step = STATUS_STEPS[status] ?? 1
+  const total = 7
+  const pct = Math.round((step/total)*100)
+  return (
+    <div className="flex items-center gap-2">
+      <div className="h-2 w-40 bg-gray-200 rounded"><div className="h-2 
+bg-black rounded" style={{width:\`\${pct}%\`}}/></div>
+      <span className="text-xs uppercase">{status} • {pct}%</span>
+    </div>
+  )
+}
+
+export default async function TicketsPage({ searchParams }: { 
+searchParams: { q?: string } }) {
+  const q = (searchParams.q ?? "").trim()
+  const tickets = await prisma.ticket.findMany({
+    where: q ? { OR: [
+      { id: { contains: q } },
+      { device: { imei: { contains: q } } },
+      { device: { customer: { name: { contains: q, mode: "insensitive" } } 
+} },
+      { device: { customer: { phone: { contains: q } } } },
+    ] } : undefined,
+    include: {
+      device: { include: { customer: true } },
+      estimates: { select: { id:true, number:true, status:true, 
+totalTTC:true }, orderBy: { createdAt: "desc" } },
+      invoices: { select: { id:true, number:true, status:true, 
+totalTTC:true }, orderBy: { createdAt: "desc" } },
+    },
+    orderBy: [{ createdAt: "desc" }],
+    take: 50
+  })
+
+  return (
+    <div className="grid gap-4">
+      <div className="flex items-center justify-between">
+        <h1 className="h1">Tickets</h1>
+        <Link href="/tickets/new" className="btn">+ Nouveau ticket</Link>
+      </div>
+
+      <form method="GET" className="flex gap-2">
+        <input name="q" defaultValue={q} placeholder="Nom client, 
+téléphone, IMEI, ID ticket…" className="input" />
+        <button className="btn">Rechercher</button>
+        {q && <a href="/tickets" 
+className="btn-secondary">Réinitialiser</a>}
+      </form>
+
+      <ul className="grid gap-3">
+        {tickets.map(t=>{
+          const est = t.estimates[0]
+          const inv = t.invoices[0]
+          return (
+            <li key={t.id} className="card">
+              <div className="flex flex-wrap items-center justify-between 
+gap-2">
+                <div className="font-semibold">{t.device.brand} 
+{t.device.model} <span className="text-gray-400 font-normal">— 
+{t.device.customer.name}</span></div>
+                <Progress status={t.status} />
+              </div>
+              <div className="text-sm text-gray-600">Client: 
+{t.device.customer.name} · {t.device.customer.phone} · IMEI: 
+{t.device.imei ?? "—"}</div>
+              {t.description && <p className="text-sm 
+mt-2">{t.description}</p>}
+              <div className="flex flex-wrap items-center gap-3 mt-3 
+text-sm">
+                <Link href={"/tickets/"+t.id} 
+className="underline">Détails ticket</Link>
+                {est && <Link href={"/estimates/"+est.number} 
+className="underline">Devis {est.number} ({est.status}) — 
+{String(est.totalTTC)} €</Link>}
+                {inv && <Link href={"/invoices/"+inv.number} 
+className="underline">Facture {inv.number} ({inv.status}) — 
+{String(inv.totalTTC)} €</Link>}
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+`,
+
+  "app/tickets/new/page.tsx": `import { prisma } from "@/lib/db"
+import { revalidatePath } from "next/cache"
+
+async function creerTicket(formData: FormData) {
+  "use server"
+  await prisma.ticket.create({
+    data: {
+      deviceId: String(formData.get("deviceId")||""),
+      status: "checkin",
+      description: String(formData.get("description")||"") || null,
+      notes: String(formData.get("notes")||"") || null,
+    }
+  })
+  revalidatePath("/tickets")
+}
+
+export default async function NewTicketPage({ searchParams }: { 
+searchParams: { device?: string } }) {
+  const devices = await prisma.device.findMany({ include: { customer: true 
+} })
+  return (
+    <form action={creerTicket} className="max-w-md grid gap-3">
+      <h1 className="h1">Nouveau ticket</h1>
+      <label className="label">Appareil</label>
+      <select name="deviceId" className="input" 
+defaultValue={searchParams.device}>
+        {devices.map(d=>(
+          <option key={d.id} value={d.id}>{d.brand} {d.model} — 
+{d.customer.name}</option>
+        ))}
+      </select>
+      <textarea name="description" placeholder="Description" 
+className="input" />
+      <textarea name="notes" placeholder="Notes internes" 
+className="input" />
+      <button className="btn w-fit">Créer</button>
+    </form>
+  )
+}
+`,
+
+  "app/tickets/[id]/page.tsx": `import { prisma } from "@/lib/db"
+import { Prisma } from "@prisma/client"
+import { revalidatePath } from "next/cache"
+
+const D = (n: string) => new Prisma.Decimal(n)
+
+async function changerStatut(formData: FormData){
+  "use server"
+  const id = String(formData.get("id"))
+  const status = String(formData.get("status"))
+  await prisma.ticket.update({ where: { id }, data: { status } })
+  revalidatePath("/tickets/"+id)
+}
+
+async function genererDevis(formData: FormData){
+  "use server"
+  const id = String(formData.get("id"))
+  const number = String(formData.get("number"))
+  // dépôt simple 2 lignes (exemple) — adapte selon besoin
+  const items = [
+    { kind:"part", label:"Écran OLED", qty:1, unitPriceHT:D("139.90") },
+    { kind:"labor", label:"Main d'œuvre remplacement", qty:1, 
+unitPriceHT:D("39.00") },
+  ]
+  const total = items.reduce((s,i)=>s + Number(i.unitPriceHT)*i.qty, 
+0).toFixed(2)
+
+  await prisma.estimate.upsert({
+    where: { number },
+    update: {
+      ticketId: id, status: "sent", validUntil: new 
+Date(Date.now()+7*24*3600*1000),
+      discount: D("0.00"), totalHT: D(total), totalTVA: D("0.00"), 
+totalTTC: D(total),
+    },
+    create: {
+      ticketId: id, number, status: "sent", validUntil: new 
+Date(Date.now()+7*24*3600*1000),
+      discount: D("0.00"), totalHT: D(total), totalTVA: D("0.00"), 
+totalTTC: D(total),
+    }
+  })
+
+  const est = await prisma.estimate.findUnique({ where: { number } })
+  if (est) {
+    await prisma.estimateItem.deleteMany({ where: { estimateId: est.id } 
+})
+    await prisma.estimateItem.createMany({
+      data: items.map(i=>({
+        estimateId: est.id, kind: i.kind, label: i.label, qty: i.qty, 
+unitPriceHT: i.unitPriceHT
+      }))
+    })
+  }
+  await prisma.ticket.update({ where: { id }, data: { status: 
+"attente_validation" } })
+  revalidatePath("/tickets/"+id)
+}
+
+async function facturerDepuisDevis(formData: FormData){
+  "use server"
+  const id = String(formData.get("id"))
+  const estNumber = String(formData.get("estNumber"))
+  const invNumber = estNumber.replace("DEV","FAC")
+
+  const est = await prisma.estimate.findUnique({ where: { number: 
+estNumber }, include: { items: true } })
+  if (!est) return
+  let inv = await prisma.invoice.findUnique({ where: { number: invNumber } 
+})
+  if (!inv) {
+    inv = await prisma.invoice.create({
+      data: {
+        ticketId: est.ticketId, estimateId: est.id, number: invNumber,
+        status: "issued", issuedAt: new Date(),
+        totalHT: est.totalHT, totalTVA: D("0.00"), totalTTC: est.totalTTC
+      }
+    })
+  } else if (!inv.estimateId) {
+    await prisma.invoice.update({ where: { id: inv.id }, data: { 
+estimateId: est.id } })
+  }
+  await prisma.invoiceItem.deleteMany({ where: { invoiceId: inv!.id } })
+  await prisma.invoiceItem.createMany({
+    data: est.items.map(i=>({
+      invoiceId: inv!.id, kind:i.kind, label:i.label, qty:i.qty, 
+unitPriceHT:i.unitPriceHT, partRef:i.partRef ?? null
+    }))
+  })
+  await prisma.ticket.update({ where: { id }, data: { status: "pret" } })
+  revalidatePath("/tickets/"+id)
+}
+
+export default async function TicketDetail({ params }: { params: { id: 
+string } }){
+  const t = await prisma.ticket.findUnique({
+    where: { id: params.id },
+    include: {
+      device: { include: { customer: true } },
+      estimates: { orderBy: { createdAt: "desc" } },
+      invoices: { orderBy: { createdAt: "desc" } },
+      files: true
+    }
+  })
+  if (!t) return <div className="card">Ticket introuvable.</div>
+
+  const lastEst = t.estimates[0]
+
+  return (
+    <div className="grid gap-4">
+      <div className="card">
+        <div className="flex items-center justify-between">
+          <h1 className="h1">Ticket {t.id}</h1>
+          <span className="badge">{t.status}</span>
+        </div>
+        <div className="text-sm text-gray-600">
+          {t.device.brand} {t.device.model} — {t.device.customer.name} 
+({t.device.customer.phone})
+        </div>
+        {t.description && <p className="mt-2">{t.description}</p>}
+      </div>
+
+      <div className="grid sm:grid-cols-2 gap-4">
+        <div className="card">
+          <h2 className="h2 mb-2">Actions statut</h2>
+          <form action={changerStatut} className="flex gap-2">
+            <input type="hidden" name="id" value={t.id} />
+            <select name="status" className="input w-60" 
+defaultValue={t.status}>
+              
+{["checkin","diagnostic","devis_envoye","attente_validation","en_cours","qa","pret","livre","archive"].map(s=>(
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+            <button className="btn">Mettre à jour</button>
+          </form>
+        </div>
+
+        <div className="card">
+          <h2 className="h2 mb-2">Générer un devis</h2>
+          <form action={genererDevis} className="flex gap-2 items-center">
+            <input type="hidden" name="id" value={t.id} />
+            <input name="number" placeholder="Numéro (ex: DEV-2025-0001)" 
+className="input" required />
+            <button className="btn">Créer/Mettre à jour</button>
+          </form>
+          {lastEst && <p className="text-sm mt-2">Dernier devis : <a 
+className="underline" 
+href={"/estimates/"+lastEst.number}>{lastEst.number}</a> — 
+{lastEst.status}</p>}
+        </div>
+
+        <div className="card">
+          <h2 className="h2 mb-2">Facturer depuis un devis</h2>
+          <form action={facturerDepuisDevis} className="flex gap-2 
+items-center">
+            <input type="hidden" name="id" value={t.id} />
+            <input name="estNumber" placeholder="Numéro du devis (ex: 
+DEV-2025-0001)" className="input" required />
+            <button className="btn">Générer facture</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  )
+}
+`,
+
+  // ====================== DEVIS / FACTURES (détails) 
+======================
+  "app/estimates/[number]/page.tsx": `import { prisma } from "@/lib/db"
+
+export default async function EstimatePage({ params }: { params: { number: 
+string } }) {
+  const est = await prisma.estimate.findUnique({
+    where: { number: params.number },
+    include: {
+      items: true,
+      ticket: { include: { device: { include: { customer: true } } } },
+      invoice: { select: { number: true, status: true, totalTTC: true } },
+    },
+  })
+  if (!est) return <div className="card">Devis introuvable.</div>
+
+  return (
+    <div className="grid gap-4 max-w-3xl">
+      <h1 className="h1">Devis {est.number}</h1>
+      <div className="text-sm text-gray-600">
+        {est.ticket.device.brand} {est.ticket.device.model} — 
+{est.ticket.device.customer.name} ({est.status})
+      </div>
+
+      <div className="card overflow-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-gray-50">
+            <tr><th className="text-left p-2">Ligne</th><th 
+className="text-right p-2">Qté</th><th className="text-right p-2">PU 
+HT</th></tr>
+          </thead>
+          <tbody>
+            {est.items.map(it=>(
+              <tr key={it.id} className="border-t">
+                <td className="p-2">{it.label} {it.partRef ? <span 
+className="text-gray-400">({it.partRef})</span> : null}</td>
+                <td className="p-2 text-right">{it.qty}</td>
+                <td className="p-2 text-right">{String(it.unitPriceHT)} 
+€</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="border-t"><td className="p-2 font-semibold" 
+colSpan={2}>Total HT</td><td className="p-2 text-right 
+font-semibold">{String(est.totalHT)} €</td></tr>
+            <tr><td className="p-2" colSpan={2}>TVA</td><td className="p-2 
+text-right">{String(est.totalTVA)} €</td></tr>
+            <tr><td className="p-2 font-semibold" colSpan={2}>Total 
+TTC</td><td className="p-2 text-right 
+font-semibold">{String(est.totalTTC)} €</td></tr>
+          </tfoot>
+        </table>
+      </div>
+
+      {est.invoice ? (
+        <div className="text-sm">Facture liée : <a className="underline" 
+href={"/invoices/"+est.invoice.number}>{est.invoice.number} 
+({est.invoice.status}) — {String(est.invoice.totalTTC)} €</a></div>
+      ) : <div className="text-sm text-gray-500">Pas encore 
+facturé.</div>}
+    </div>
+  )
+}
+`,
+
+  "app/invoices/[number]/page.tsx": `import { prisma } from "@/lib/db"
+
+export default async function InvoicePage({ params }: { params: { number: 
+string } }) {
+  const inv = await prisma.invoice.findUnique({
+    where: { number: params.number },
+    include: {
+      items: true, payments: true,
+      ticket: { include: { device: { include: { customer: true } } } }
+    }
+  })
+  if (!inv) return <div className="card">Facture introuvable.</div>
+
+  return (
+    <div className="grid gap-4 max-w-3xl">
+      <h1 className="h1">Facture {inv.number}</h1>
+      <div className="text-sm text-gray-600">
+        {inv.ticket.device.brand} {inv.ticket.device.model} — 
+{inv.ticket.device.customer.name} ({inv.status})
+      </div>
+      <div className="card">
+        <ul className="text-sm list-disc ml-6">
+          {inv.items.map(i => <li key={i.id}>{i.label} ×{i.qty} — 
+{String(i.unitPriceHT)} €</li>)}
+        </ul>
+        <div className="text-sm mt-2">Total TTC : 
+<b>{String(inv.totalTTC)} €</b></div>
+        <div className="text-sm">
+          Paiements : {inv.payments.length ? inv.payments.map(p => 
+\`\${p.method} \${String(p.amount)}€\`).join(", ") : "—"}
+        </div>
+      </div>
+    </div>
+  )
+}
+`,
+
+  // ====================== TECH & ADMIN ======================
+  "app/tech/page.tsx": `import { prisma } from "@/lib/db"
+import { getServerSession } from "next-auth"
+import Link from "next/link"
+
+export default async function TechPage(){
+  const session = await getServerSession()
+  const userId = (session as any)?.user?.id
+  if (!userId) return <div className="card">Connecte-toi sur <a 
+className="underline" href="/login">/login</a></div>
+
+  const tickets = await prisma.ticket.findMany({
+    where: { assignedToId: userId },
+    include: { device: { include: { customer: true } } },
+    orderBy: [{ status: "asc" }, { createdAt: "desc" }],
+  })
+
+  return (
+    <div className="grid gap-4">
+      <h1 className="h1">Mes tickets ({tickets.length})</h1>
+      <ul className="grid gap-3">
+        {tickets.map(t=>(
+          <li key={t.id} className="card">
+            <div className="flex items-center justify-between">
+              <div className="font-semibold">{t.device.brand} 
+{t.device.model}</div>
+              <span className="badge">{t.status}</span>
+            </div>
+            <div className="text-sm 
+text-gray-600">{t.device.customer.name} — {t.device.customer.phone}</div>
+            <Link href={"/tickets/"+t.id} className="underline text-sm 
+mt-2 inline-block">Ouvrir le ticket</Link>
+          </li>
+        ))}
+        {tickets.length===0 && <div className="text-sm 
+text-gray-500">Aucun ticket assigné.</div>}
+      </ul>
+    </div>
+  )
+}
+`,
+
+  "app/admin/page.tsx": `export default function AdminHome(){
+  return <div className="card"><h1 className="h1">Backoffice DR 
+Phone</h1><p className="text-sm text-gray-600">Espace admin.</p></div>
+}
+`,
+};
+
+// ===== Création des dossiers nécessaires =====
+const dirs = [
+  "app",
+  "app/api/auth/[...nextauth]",
+  "app/clients",
+  "app/clients/new",
+  "app/clients/[id]",
+  "app/devices/new",
+  "app/tickets",
+  "app/tickets/new",
+  "app/tickets/[id]",
+  "app/estimates/[number]",
+  "app/invoices/[number]",
+  "app/tech",
+  "app/admin",
+  "app/403",
+  "lib",
+];
+
+for (const d of dirs) {
+  fs.mkdirSync(path.join(process.cwd(), d), { recursive: true });
+}
+
+// ===== Ecriture des fichiers =====
+for (const [file, content] of Object.entries(files)) {
+  const full = path.join(process.cwd(), file);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+  console.log("✅ créé:", file);
+}
+
+console.log("\n🎉 Tous les fichiers ont été générés.");
+console.log("1) npm install");
+console.log("2) Assure .env (DATABASE_URL, NEXTAUTH_URL, 
+NEXTAUTH_SECRET)");
+console.log("3) npx prisma generate && npx prisma migrate dev");
+console.log("4) npm run dev");
+
